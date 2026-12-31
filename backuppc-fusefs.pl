@@ -35,16 +35,16 @@
 # Performance
 #
 #   Elapsed time in seconds for a directory tree of about 161,000 files and directories in a
-#   full backup, unless stated otherwise (version 0.9.3, median of three runs, new mount for
+#   full backup, unless stated otherwise (version 0.9.5, median of three runs, new mount for
 #   each run):
 #
 #     Operation                            backuppcfs.pl   backuppc-fusefs.pl
 #     ----------------------------------   -------------   ------------------
-#     find -name                                    13.0                  3.7
-#     find -printf %s, first run                    13.7                  6.7
-#     find -printf %s, second run                   13.6                  3.9
-#     find -printf %s, incremental                  14.5                  6.6
-#     du                                            13.0                  6.1
+#     find -name                                    13.3                  3.6
+#     find -printf %s, first run                    13.5                  7.1
+#     find -printf %s, second run                   13.0                  4.1
+#     find -printf %s, incremental                  14.1                  7.4
+#     du                                            13.0                  6.8
 #
 # Features
 #
