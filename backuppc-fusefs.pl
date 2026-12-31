@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.5
+# Version 0.9.6
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -140,6 +140,9 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
+#   0.9.6   2026-12-31   While BackupPC changes the backups, files that have been replaced by
+#                        directories no longer appear to be empty directories, and a backup
+#                        that has just been removed is not displayed with other contents.
 #   0.9.5   2026-12-31   Directories that BackupPC is changing during a backup or deletion result
 #                        in the error "Device or resource busy" instead of wrong contents.
 #                        Missing backups and contents that are longer than recorded result in
@@ -944,7 +947,9 @@ logged. F</versions> and F</versions-metadata> leave out the affected backups du
 Other directories remain accessible, including the subdirectories of an affected one. However, the
 owner, permissions and modification time of these subdirectories can be those of the backup in
 progress. A file that has been replaced by a directory can be displayed as this directory, whose
-contents are not accessible.
+contents are not accessible. The kernel can retain this information for up to 5 minutes after the
+change is complete; see B<attr_timeout>. Empty subdirectories of an affected directory are not
+accessible either, because they cannot be distinguished from such a file.
 
 If a backup is terminated prematurely, the directories remain inaccessible until the next backup
 starts.
@@ -1119,7 +1124,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.5';
+our $VERSION = '0.9.6';
 
 use constant {
     BLOCK_SIZE     => 4096,         # preferred I/O size reported by stat()
