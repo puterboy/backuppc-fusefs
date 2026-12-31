@@ -7,6 +7,10 @@ The following changes are based on a review and a pull request by Andreas Schned
 - While BackupPC changes a directory of a completed backup, accessing it results in the error
   "Device or resource busy". This occurs during an incremental backup, and while a backup is
   deleted. Previously, new, changed or missing files could be displayed without an error.
+- During these changes, a file that has been replaced by a directory in a later backup no longer
+  appears to be a directory with other contents or without contents.
+- A backup that BackupPC has just removed is no longer displayed with the contents of the next one
+  if the list of backups was written in the same second.
 - `/latest` does not refer to the copy of a backup that BackupPC makes before it starts the next
   one.
 - A backup whose directory is missing, although it is in the list of backups, results in an I/O

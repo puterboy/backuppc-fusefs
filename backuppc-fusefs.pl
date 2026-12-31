@@ -943,16 +943,21 @@ logged. F</versions> and F</versions-metadata> leave out the affected backups du
 
 Other directories remain accessible, including the subdirectories of an affected one. However, the
 owner, permissions and modification time of these subdirectories can be those of the backup in
-progress. If a backup is terminated prematurely, the directories remain inaccessible until the next
-backup starts.
+progress. A file that has been replaced by a directory can be displayed as this directory, whose
+contents are not accessible.
+
+If a backup is terminated prematurely, the directories remain inaccessible until the next backup
+starts.
 
 =item *
 
 The same applies while BackupPC deletes a backup, for example because it has expired. This concerns
-the deleted backup, and the preceding one if files are merged into it. If the preceding backup is
-stored in full, the deletion is recognized by the modification times of the directories. If the
-BackupPC data have been copied without their modification times, directories without a list of files
-can therefore be inaccessible for up to an hour.
+the deleted backup, and the preceding one if files are merged into it. If both contain a file that
+is a directory in the next backup, this directory can be displayed for a moment instead of an error.
+
+If the preceding backup is stored in full, a deletion is recognized by the modification times of the
+directories. If the BackupPC data have been copied without their modification times, directories
+without a list of files can therefore be inaccessible for up to an hour.
 
 =item *
 
@@ -1695,18 +1700,20 @@ sub stored_files
     my $is_uncertain;
     for ( my $i = $filled - 1 ; $i >= $first ; $i-- ) {
         # Check the move of attributes after reading its source, and before reading its destination.
-        $is_uncertain = $i == $state->{receiving}
+        # Attributes that exist in the latter are correct, but others can be missing. In this case,
+        # they are not retained, because BackupPC can complete the move within the same second.
+        $is_uncertain ||=
+          $i == $state->{receiving}
           ? is_changing($state, $share, $path, $stored)
           : defined($stored) && !$stored && is_merging($state, $i, $location);
-        last if ( $is_uncertain );
-        $stored = read_attributes($backups->[$i], $location) or next;
+        $stored = read_attributes($backups->[$i], $location, $is_uncertain) or next;
         push(@sources, [$i, $stored]);
     }
     $is_uncertain ||= !$stored && is_being_deleted($state, $backup, $location);
 
     my $files = combine_attributes($state, $first, \@sources);
     $files->{parts} = [map { $_->[1] } @sources];
-    @{$files}{qw(uncertain expires)} = (1, time + RETRY_TIME) if ( $is_uncertain );
+    $files->{uncertain} = 1 if ( $is_uncertain );
     return $files;
 }
 
@@ -1782,12 +1789,14 @@ sub missing_attributes
 # The results are retained for up to a second, because the differences of a backup also apply to all
 # preceding backups up to a filled one, which load_versions() reads in succession. They are
 # discarded only between two directories, see load_directory(). The attributes of a backup are
-# therefore never older than those of the next one, from which BackupPC can move attributes.
+# therefore never older than those of the next one, from which BackupPC can move attributes. While
+# this is in progress, $is_uncertain is true, and the attributes are always read from disk.
 sub read_attributes
 {
-    my($backup, $location) = @_;
+    my($backup, $location, $is_uncertain) = @_;
     my $dir = "$backup->{location}/$location";
 
+    return load_attributes($dir, $backup->{compress}) if ( $is_uncertain );
     $CurrentAttributes{$dir} = load_attributes($dir, $backup->{compress})
       if ( !exists($CurrentAttributes{$dir}) );
     return $CurrentAttributes{$dir};
@@ -2197,7 +2206,8 @@ sub attrib_time
 }
 
 # Return the modification time of a directory of a backup, or of the closest parent directory that
-# exists, and the current time if the whole backup has been removed.
+# exists. If the whole backup has been removed, return the current time, rounded up to the next
+# second, because it is compared with times that have fractions.
 sub last_change
 {
     my($backup, $location) = @_;
@@ -2208,7 +2218,7 @@ sub last_change
         return $time if ( defined($time) );
         $dir = dirname($dir);
     }
-    return modification_time($backup->{location}) // time;
+    return modification_time($backup->{location}) // time + 1;
 }
 
 # Fail if an entry of a directory is uncertain, or all entries if none is specified. Subdirectories
@@ -2677,8 +2687,12 @@ sub load_directory
         next if ( has_changed($state, $generation) );
         die($error) if ( !$dir );
         @{$dir}{qw(host generation)} = ($host, $generation);
-        $dir->{expires} = time + RETRY_TIME
-          if ( $dir->{backup} && $dir->{backup}{type} eq 'active' );
+
+        # In the preceding backups, a directory that has replaced a file appears to be empty. As
+        # long as its parent directory is uncertain, it is not known whether it existed.
+        $dir->{uncertain} = 1 if ( $parent->{uncertain} && !%{$dir->{entries}} );
+        $dir->{expires}   = time + RETRY_TIME
+          if ( $dir->{uncertain} || ($dir->{backup} && $dir->{backup}{type} eq 'active') );
         return $dir;
     }
     die("the backups are changing\n");

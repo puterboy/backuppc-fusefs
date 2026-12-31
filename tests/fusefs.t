@@ -1006,6 +1006,56 @@ subtest 'directory changed by a backup in progress' => sub {
     is(notes(0), "1\n", 'the backup has been completed');
 };
 
+subtest 'file that a later backup contains as a directory' => sub {
+    my $old = CORE::time() - 1000;
+    create_flux();
+    change_backup(0, {home => {'' => {sub => SampleBackups::file("file\n")}}});
+    change_list({num => 0, @Incr}, {num => 1});
+    is(contents('/all/flux/0/home/sub'), "file\n", 'before the backup');
+
+    # Backup 2 is in progress. "sub" is a file in backup 0, and a directory in backups 1 and 2.
+    rename("$Top/pc/flux/1", "$Top/pc/flux/2") or die("Can't rename backup 1: $!\n");
+    mkdir("$Top/pc/flux/1") or die("Can't create backup 1: $!\n");
+    finddepth(sub { utime($old, $old, $_) or die("Can't change the time of $_: $!\n") },
+        "$Top/pc/flux/2");
+    change_list({num => 0, @Incr}, {num => 1, @Incr},
+        {num => 2, type => 'active', startTime => CORE::time()});
+    is(contents('/all/flux/0/home/sub'), "file\n", 'not changed yet');
+    change_backup(2, flux_home("2\n"));
+    messages(sub {
+        is(attributes('/all/flux/0/home/sub')->{error}, -EBUSY(), 'not displayed as a directory');
+    });
+    SampleBackups::store($Bpc, 'flux', 1, {home => {'' => {notes => SampleBackups::file("1\n")}}});
+    is(contents('/all/flux/1/home/notes'), "1\n", 'attributes stored within the same second');
+    is(names('/all/flux/1/home/sub'), 'inner', 'directory in the preceding backup');
+    $Elapsed += 10;
+    is(contents('/all/flux/0/home/sub'), "file\n", 'the previous attributes are available');
+};
+
+subtest 'file replaced by a directory during a backup' => sub {
+    create_flux();
+    change_backup(1, flux_home("1\n", item => SampleBackups::file("file\n")));
+    start_backup();
+    change_backup(1, {
+        home => {
+            ''      => {%{flux_home("1\n")->{home}{''}}, item => SampleBackups::directory()},
+            '/item' => {new => SampleBackups::file("new\n")},
+        },
+    });
+
+    # BackupPC has stored the previous contents of the directory, but not yet those of its parent.
+    SampleBackups::store($Bpc, 'flux', 0, {home => {'/item' => {new => SampleBackups::deleted()}}});
+    discard_cache();
+    messages(sub {
+        is(names('/all/flux/0/home/item'), $Busy, 'not displayed as an empty directory');
+    });
+    is(names('/all/flux/0/home/sub'), 'inner', 'directory that has not changed');
+    SampleBackups::store($Bpc, 'flux', 0,
+        {home => {'' => {item => SampleBackups::file("file\n")}}});
+    $Elapsed += 10;
+    is(contents('/all/flux/0/home/item'), "file\n", 'the previous attributes are available');
+};
+
 subtest 'attributes moved while a directory is read' => sub {
     create_flux();
     start_backup();
@@ -1087,8 +1137,10 @@ subtest 'backup merged into the preceding one' => sub {
     SampleBackups::store($Bpc, 'flux', 2, {'' => {'' => {home => SampleBackups::directory()}}});
     SampleBackups::store($Bpc, 'flux', 2, flux_home("3\n"));
     change_backup(1, {home => {'' => {notes => SampleBackups::file("2\n")}}});
+    change_backup(0, {home => {'' => {sub => SampleBackups::file("file\n")}}});
     change_list(@list);
     is(notes($_), "2\n", "backup $_ before the deletion") foreach ( 0, 1 );
+    is(contents('/all/flux/0/home/sub'), "file\n", 'file that has become a directory');
 
     mkdir("$Top/pc/flux/0/refCnt") or die("Can't create a directory: $!\n");
     SampleBackups::write_text("$Top/pc/flux/0/refCnt/needFsck.del", '');
@@ -1100,6 +1152,7 @@ subtest 'backup merged into the preceding one' => sub {
     utime(time, time, $home) or die("Can't change the time of $home: $!\n");
     messages(sub {
         is(names("/all/flux/$_/home"), $Busy, "backup $_ during the merge") foreach ( 0, 1 );
+        is(attributes('/all/flux/0/home/sub')->{error}, -EBUSY(), 'not displayed as a directory');
     });
     unlink(glob("$Top/pc/flux/1/attrib*")) or die("Can't remove the list of shares: $!\n");
     discard_cache();
@@ -1148,6 +1201,16 @@ subtest 'deletion without a merge' => sub {
     remove_tree("$Top/pc/flux/1");
     $Elapsed += 10;
     is($list->(), $Busy, 'whole backup removed');
+
+    # The list has been written in the same second. Its modification time includes fractions.
+    change_backup(1, flux_home("1\n"));
+    next_check();
+    my $written = time + 0.9;
+    Time::HiRes::utime($written, $written, "$Top/pc/flux/backups")
+      or die("Can't change the time of the list: $!\n");
+    is(names('/all/flux/1'), 'home', 'before the removal');
+    remove_tree("$Top/pc/flux/1");
+    is($list->(), $Busy, 'removed in the same second');
 };
 
 subtest 'missing backup' => sub {
