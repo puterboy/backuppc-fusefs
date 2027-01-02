@@ -6,6 +6,7 @@ package SampleBackups;
 use strict;
 use warnings;
 
+use Cwd qw(abs_path);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use Time::HiRes qw(sleep);
@@ -23,7 +24,7 @@ my @HOSTS = qw(alpha changing damaged empty hidden locked old overlap special un
 # Create the data directory. Return its path.
 sub create
 {
-    my $top = tempdir('backuppc-fusefs-XXXXXX', TMPDIR => 1, CLEANUP => 1);
+    my $top = abs_path(tempdir('backuppc-fusefs-XXXXXX', TMPDIR => 1, CLEANUP => 1));
     make_path(map { "$top/$_" } qw(conf log pc pool cpool));
     write_text("$top/conf/config.pl", "\$Conf{Language} = 'en';\n\$Conf{PoolV3Enabled} = 0;\n1;\n");
     my @lines = ('host dhcp user moreUsers', map { "$_ 0 test" } @HOSTS);

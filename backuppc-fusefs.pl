@@ -2,7 +2,7 @@
 
 # backuppc-fusefs.pl - mount BackupPC backups as a read-only filesystem
 #
-# Version 0.9.6
+# Version 0.9.7
 # Copyright (C) 2026  Jeffrey J. Kosowsky
 #
 #------------------------------------------------------------------------------------------
@@ -48,8 +48,8 @@
 #
 # Features
 #
-#   - File history: /versions lists every distinct version of each file, including files that
-#     have since been deleted. /versions-metadata lists every change of its owner, permissions,
+#   - File history: /versions lists all versions of each file, including files that have since
+#     been deleted. /versions-metadata lists every change of its owner, permissions,
 #     ACLs and other extended attributes.
 #   - New hosts and backups appear within seconds, without remounting. In backuppcfs.pl, they
 #     can take up to 22 and 11 hours, respectively.
@@ -76,7 +76,8 @@
 #     directories that BackupPC is changing as EBUSY.
 #   - Stored attributes are verified before use, as damaged ones can crash the BackupPC libraries.
 #   - The pool is never modified, not even if the program has write access to it.
-#   - Hardlinked files share an inode number, as du, tar and rsync require.
+#   - Hardlinked files share an inode number, as du, tar and rsync require. This does not apply to
+#     backups created by BackupPC 3.
 #
 # Mount layout
 #
@@ -140,6 +141,15 @@
 #------------------------------------------------------------------------------------------
 # CHANGELOG
 #
+#   0.9.7   2027-01-01   Directories, shares and backups that BackupPC is deleting or merging
+#                        result in the error "Device or resource busy" instead of appearing to be
+#                        empty or incomplete. Damaged attributes of BackupPC 3 backups and of
+#                        hardlinked files, and a missing list of backups, result in an I/O error.
+#                        Deleted parts of a backup disappear within seconds. Files of a replaced
+#                        backup always have their new contents. Private names are not listed in
+#                        /versions during a backup. Repeated signals cannot crash the program. The
+#                        mount options umask, uid and gid are ignored. The option --config-dir
+#                        also works on Debian.
 #   0.9.6   2026-12-31   While BackupPC changes the backups, files that have been replaced by
 #                        directories no longer appear to be empty directories, and a backup
 #                        that has just been removed is not displayed with other contents.
@@ -325,7 +335,7 @@ permissions and modification time of a file for up to 5 minutes; see B<attr_time
 =head1 FILE VERSIONS
 
 The directory F</versions> provides the history of each file. Every file is represented by a
-directory that contains one symlink for each distinct version:
+directory that contains one symlink for each version:
 
   $ ls -l /mnt/backups/versions/myhost/etc/fstab
   2026-03-01T12:00:09 -> ../../../../all/myhost/2170/etc/fstab
@@ -379,7 +389,9 @@ that have no checksum are considered identical if their size and modification ti
 
 =item *
 
-A file that is deleted and later restored with the same contents is listed once.
+Each version is compared with the preceding one. A file that is changed and later changed back is
+therefore listed again, whereas a file that is deleted and later restored with the same contents is
+listed once.
 
 =item *
 
@@ -568,9 +580,9 @@ list of attributes, as B<cp -a> and B<rsync -X> would otherwise add it to restor
   -V, --version                           Display the program version
 
 The upper directories are those that are not part of a backup: the mount point, F</all>,
-F</all-by-time>, F</latest>, F</oldest>, F</versions>, F</versions-metadata> and the host
-directories. All access to the backups passes through them. Files in a backup always retain their
-original owner, group and permissions.
+F</all-by-time>, F</latest>, F</oldest>, F</versions>, F</versions-metadata>, the host directories
+and the numbered directories of the backups. All access to the backups passes through them. Files in
+a backup always retain their original owner, group and permissions.
 
 =over 4
 
@@ -611,9 +623,10 @@ point, and the targets differ between backups.
 
 =item B<-c>, B<--cache> I<nodes>
 
-Set the maximum number of nodes (files and directories) in the cache. The default is 131072.
-Each node requires approximately 1 kB of memory. Directories that are identical in several backups
-are counted once. See L</PERFORMANCE>.
+Set the maximum number of nodes (files and directories) in the cache, from 32 to 16777216. The
+default is 131072. Each node requires approximately 1 kB of memory. Directories that are identical
+in several backups are counted once. The number should be more than twice that of the files in the
+largest directory, which otherwise has to be loaded repeatedly. See L</PERFORMANCE>.
 
 =item B<--hosts> I<host>[,I<host>...]
 
@@ -672,10 +685,12 @@ Display the program version.
   auto_cache                  on                  File contents are cached until they change
 
 An option can be disabled with the prefix C<no_>, for example B<no_default_permissions>. The
-filesystem is always mounted with the options B<ro>, B<nosuid> and B<nodev>, so that setuid programs
-and device files in the backups have no effect. The options B<rw>, B<suid> and B<dev> are ignored.
-The option B<nofail> of F</etc/fstab> is accepted without effect on the filesystem. Options that are
-not listed here are passed to FUSE. See L<mount.fuse(8)>.
+filesystem is always mounted with the options B<ro>, B<nosuid> and B<nodev>, so that setuid
+programs and device files in the backups have no effect. The options B<rw>, B<suid> and B<dev> are
+ignored. The options B<umask>, B<uid> and B<gid> are ignored as well, because they would replace
+the stored permissions and owners of all files. The option B<nofail> of F</etc/fstab> is accepted
+without effect on the filesystem. Options that are not listed here are passed to FUSE. See
+L<mount.fuse(8)>.
 
 =over 4
 
@@ -722,10 +737,11 @@ B<no_negative_timeout>, it is not cached.
 
 =item B<auto_cache>
 
-Retain the contents of a file in the kernel cache after it is closed. The contents are discarded
-if the size or modification time of the file has changed when it is opened again. With
-B<no_auto_cache>, they are always discarded. The FUSE options B<kernel_cache>, which omits the
-check, and B<direct_io>, which disables caching, replace this option.
+Retain the contents of a file in the kernel cache after it is closed. They are discarded when the
+file is opened again if BackupPC has replaced or can still change them. With B<no_auto_cache>, they
+are always discarded. This option is implemented by the program and replaces the one of FUSE, which
+compares only the size and modification time. The FUSE options B<kernel_cache>, which omits the
+check, and B<direct_io>, which disables caching, take precedence.
 
 =back
 
@@ -795,8 +811,8 @@ instructions.
 =head1 EXIT STATUS
 
   0    The filesystem was mounted. With --foreground, it has also been unmounted.
-  1    The filesystem could not be mounted.
-  2    An option is invalid, or the number of mount points is not one.
+  1    The filesystem could not be mounted, or FUSE has rejected a mount option.
+  2    Another option is invalid, or the number of mount points is not one.
 
 The reason for a failure is written to standard error.
 
@@ -906,8 +922,8 @@ F</versions-metadata>.
 =item *
 
 If the list of backups contains a backup whose directory does not exist, accessing this backup, or
-an earlier one that is stored as differences from it, results in an I/O error, and a message is
-logged.
+another one that is based on it, results in an I/O error, and a message is logged. The same applies
+if the full backup on which a backup is based is not in the list.
 
 =item *
 
@@ -932,8 +948,17 @@ symlinks and device files.
 
 =item *
 
-BackupPC 3 does not store a checksum of the attributes of a directory. If they are damaged, the
-BackupPC libraries can display wrong attributes or terminate the program.
+BackupPC 3 does not store a checksum of the attributes of a directory. If the BackupPC libraries
+detect damage, accessing the directory results in an I/O error. Otherwise, they can display wrong
+attributes or terminate the program. If the file that contains the attributes is missing, the files
+are displayed with the attributes of their copies in the backup. These limitations do not apply to
+backups that were converted with B<BackupPC_migrateV3toV4>, whose attributes have a checksum.
+
+=item *
+
+If a part of a BackupPC 3 backup is deleted with C<BackupPC_backupDelete -s>, directories that have
+been accessed before can be displayed with their previous contents until they are removed from the
+cache or the list of backups of the host changes.
 
 =item *
 
@@ -949,20 +974,29 @@ owner, permissions and modification time of these subdirectories can be those of
 progress. A file that has been replaced by a directory can be displayed as this directory, whose
 contents are not accessible. The kernel can retain this information for up to 5 minutes after the
 change is complete; see B<attr_timeout>. Empty subdirectories of an affected directory are not
-accessible either, because they cannot be distinguished from such a file.
+accessible either, because they cannot be distinguished from such a file. Neither are other empty
+directories if BackupPC has added or removed a file or directory next to them.
 
-If a backup is terminated prematurely, the directories remain inaccessible until the next backup
-starts.
+A change of the list of shares itself is not detected. During a backup that adds or removes a share,
+the preceding backup can therefore be displayed with the new list.
+
+If BackupPC is terminated during a backup, for example by a power failure, the directories remain
+inaccessible until the next backup starts. BackupPC does not store their previous contents in this
+case. The preceding backup is then displayed with the new contents of these directories.
 
 =item *
 
 The same applies while BackupPC deletes a backup, for example because it has expired. This concerns
 the deleted backup, and the preceding one if files are merged into it. If both contain a file that
 is a directory in the next backup, this directory can be displayed for a moment instead of an error.
+Directories whose files do not change can be inaccessible for up to a minute after the merge.
 
-If the preceding backup is stored in full, a deletion is recognized by the modification times of the
-directories. If the BackupPC data have been copied without their modification times, directories
-without a list of files can therefore be inaccessible for up to an hour.
+If the preceding backup is stored in full, or if the deleted backup was created by BackupPC 3, a
+deletion is recognized by the modification times of the directories during the last hour. If a
+deletion takes longer, directories from which the files were removed more than an hour ago are
+displayed as empty until it is complete. If the BackupPC data have been copied without their
+modification times, directories without a list of files can be inaccessible for up to an hour.
+The same applies to an empty share after a backup.
 
 =item *
 
@@ -972,8 +1006,9 @@ mask of the ACL, and can be more extensive than those of the group.
 
 =item *
 
-The top directory of a backup, and the shares of BackupPC 3 backups, do not have stored
-permissions. They are accessible to all users who can access the filesystem.
+The top directory of a backup, and the shares of BackupPC 3 backups, have the owner, group and
+permissions of the upper directories. Those that BackupPC 4 stores for a share called "/" are not
+applied.
 
 =item *
 
@@ -987,6 +1022,27 @@ is based. This is caused by the libraries of BackupPC 4.
 
 =item *
 
+Hardlinked files in BackupPC 3 backups appear as separate files with the same contents, because the
+backups do not contain the number of links. L<du(1)> counts each of them, and B<rsync -H> does not
+restore the links.
+
+=item *
+
+With B<--correct-links>, the reported size of a redirected symlink is the length of its original
+target.
+
+=item *
+
+The mask of an ACL is derived from the group permissions of the file, because the mask that BackupPC
+stores can be that of another file.
+
+=item *
+
+BackupPC can store a file that is new in a backup in the preceding backup as well. The file is then
+displayed in both, as in the web interface of BackupPC.
+
+=item *
+
 ACLs of tar backups that contain names without numeric IDs are converted by means of the users and
 groups of the system on which the backups are mounted. Names that do not exist there are left out,
 and a message is logged. Changes of the users and groups take effect when the filesystem is mounted
@@ -997,6 +1053,11 @@ again.
 The BackupPC libraries use files named F<LOCK> in the configuration directory and in the directory
 of each host. If the user who runs the program has write access, these empty files are created or
 updated. No other files are modified. In particular, the pool is only read.
+
+=item *
+
+The clocks of the BackupPC server and of the system on which the program runs must be synchronized
+if the BackupPC data are accessed through a network, because changes are recognized by their time.
 
 =back
 
@@ -1022,8 +1083,14 @@ This is the default of FUSE. See L</MOUNT OPTIONS> for B<allow_root> and B<allow
 
 =item "Transport endpoint is not connected"
 
-The program was terminated without unmounting, for example with SIGKILL. Remove the mount with
+Both processes of the program were terminated without unmounting, for example with SIGKILL. If only
+the server process is terminated, the other one unmounts the filesystem. Remove the mount with
 C<fusermount -u -z> I<mountpoint>, and mount again.
+
+=item The program continues to run after it has been terminated
+
+Files that are open when the filesystem is unmounted remain readable. The program ends when no other
+process uses such a file, or a directory of the filesystem as its working directory.
 
 =item rsync does not follow the symlinks in F</all-by-time>, F</latest> or F</oldest>
 
@@ -1105,6 +1172,7 @@ L<BackupPC(8)>, L<fusermount(1)>, L<mount.fuse(8)>
 
 use strict;
 use warnings;
+no warnings 'recursion';    # directories are loaded after their parent directories
 
 use Cwd qw(abs_path);
 use Digest::MD5 qw(md5 md5_hex);
@@ -1114,7 +1182,7 @@ use File::Basename qw(basename dirname);
 use Getopt::Long;
 use List::Util qw(max min);
 use Pod::Usage qw(pod2usage);
-use POSIX qw(setsid sigaction strftime SIGHUP SIGINT SIGTERM);
+use POSIX qw(:signal_h :sys_wait_h setsid strftime);
 use Sys::Syslog qw(openlog syslog);
 use Time::HiRes ();
 
@@ -1124,7 +1192,7 @@ use BackupPC::Lib;
 use BackupPC::View;
 use BackupPC::XS qw(:all);
 
-our $VERSION = '0.9.6';
+our $VERSION = '0.9.7';
 
 use constant {
     BLOCK_SIZE     => 4096,         # preferred I/O size reported by stat()
@@ -1139,11 +1207,12 @@ use constant {
     WAIT_ATTEMPTS  => 20,           # attempts to wait for a change of the list of backups
     WAIT_INTERVAL  => 0.1,          # seconds between these attempts
     RETRY_TIME     => 10,           # seconds until an incomplete directory is reloaded
-    MERGE_TIME     => 2,            # seconds in which BackupPC normally merges a directory
+    MERGE_TIME     => 60,           # seconds in which BackupPC normally merges a directory
     UPDATE_TIME    => 10,           # seconds in which BackupPC updates the list after a deletion
     REMOVAL_TIME   => 3600,         # seconds for which a change can indicate a removed directory
-    MAX_REPORTED   => 4000,         # maximum number of files with remembered attributes
+    MAX_REPORTED   => 4000,         # maximum number of files with remembered versions
     MAX_HARDLINKS  => 10,           # maximum length of a chain of BackupPC 3 hardlinks
+    DIGEST_FORMAT  => 0x17585451,   # start of an attrib file that contains only a digest
     INODE_FILES    => 768,          # maximum number of cached files with attributes by inode
     NODE_LINKS     => 10,           # references to entries that need as much memory as one node
     RESERVED_FILES => 64,           # file descriptors that are not used for files opened by users
@@ -1171,9 +1240,8 @@ my @IncludeHosts;                           # patterns of the hosts to include; 
 my @ExcludeHosts;                           # patterns of the hosts to exclude
 
 # The kernel can cache extensively, because backups rarely change. The absence of a name is cached
-# only briefly, as new backups can appear at any time. Cached file contents are verified when a
-# file is opened (auto_cache), because BackupPC can replace a backup under the same number. A
-# value of 0 for ac_attr_timeout ensures that this check uses the current attributes.
+# only briefly, as new backups can appear at any time. The option auto_cache is implemented by this
+# program, see keeps_cache(). That of FUSE compares only the size and modification time of a file.
 my %MountOptions = (                        # option => 1 or "=value"
     default_permissions => 1,
     fsname              => '=backuppc-fusefs',
@@ -1181,7 +1249,6 @@ my %MountOptions = (                        # option => 1 or "=value"
     entry_timeout       => '=300',
     negative_timeout    => '=10',
     auto_cache          => 1,
-    ac_attr_timeout     => '=0',
 );
 
 my $Program = basename($0);
@@ -1195,12 +1262,14 @@ my $LogToSyslog = 0;
 my %Logged;    # message => time at which it was logged
 
 # Report an error. Identical messages are logged once per LOG_INTERVAL, because a single damaged
-# directory can cause the same error many times.
+# directory can cause the same error many times. Control characters, which the names of files can
+# contain, are replaced, so that they cannot be mistaken for other messages.
 sub log_error
 {
     my($message) = @_;
 
     $message =~ s/\s+$//;
+    $message =~ s/([\x00-\x1F\x7F])/sprintf('\\x%02X', ord($1))/eg;
     my $now = time;
     return if ( $now - ($Logged{$message} || 0) < LOG_INTERVAL );
     %Logged = () if ( keys(%Logged) >= LOG_MEMORY );
@@ -1274,6 +1343,10 @@ sub remember
 # is checked for changes at most once per second before any cached data of the host is used.
 # Each change increments the generation number, which invalidates cached directories. As the list
 # can also change while a directory is being loaded, it is checked again afterwards.
+#
+# BackupPC_backupDelete can also delete single shares or directories of a backup. This does not
+# change the list, but is followed by an update of the reference counts, which invalidates cached
+# directories as well.
 #------------------------------------------------------------------------------------------
 
 # Host name => state, a hash with the following keys:
@@ -1284,6 +1357,8 @@ sub remember
 #   checked     Time of the last check of the file
 #   waited      Number of times the program has waited for a complete file
 #   generation  Number of times the file has been read
+#   counted     Time at which BackupPC last updated the reference counts of the host
+#   revision    Number of these updates that have been detected
 #   error       Error code if the file cannot be read, and 0 otherwise
 #   backups     Records of all backups, in the order of their numbers. The following keys are
 #               added to those of BackupPC:
@@ -1302,7 +1377,8 @@ sub remember
 #   view        BackupPC::View object for the backups
 my %Hosts;
 
-# Attributes that have been read within the current second, see read_attributes().
+# Attributes that have been read within the current second, see read_attributes() and
+# resolve_hardlink().
 my %CurrentAttributes;
 my $CurrentSecond = 0;
 
@@ -1329,13 +1405,43 @@ sub host_state
         checked    => 0,
         waited     => 0,
         generation => 0,
+        counted    => 0,
+        revision   => 0,
     };
     my $now = time;
     return $state if ( $state->{checked} == $now );
     $state->{checked} = $now;
     update_backups($state)
       if ( file_signature("$state->{location}/backups") ne $state->{signature} );
+
+    my $counted = modification_time("$state->{location}/refCnt") || 0;
+    if ( $counted != $state->{counted} ) {
+        $state->{counted} = $counted;
+        $state->{revision}++;
+        discard_recent_data();
+    }
     return $state;
+}
+
+# Discard the data that have been checked or read within the current second, and the attributes of
+# hardlinked files, because they can be outdated.
+sub discard_recent_data
+{
+    foreach my $node ( map { values(%$_) } @{$Nodes}{qw(recent older)} ) {
+        $node->{checked} = 0 if ( $node->{checked} );
+    }
+    %CurrentAttributes = ();
+    clear_cache($InodeFiles);
+    return;
+}
+
+# Discard the attributes that have been read before the current second.
+sub discard_current_attributes
+{
+    return if ( $CurrentSecond == time );
+    $CurrentSecond     = time;
+    %CurrentAttributes = ();
+    return;
 }
 
 # Return true if the backup list of a host has changed since it had the specified generation. In
@@ -1391,12 +1497,7 @@ sub update_backups
     # An error can be temporary. Without a stored signature, the next check reads the list again.
     $state->{signature} = $state->{error} ? '' : $signature;
 
-    # Data that have been checked or read within the current second can be outdated.
-    foreach my $node ( map { values(%$_) } @{$Nodes}{qw(recent older)} ) {
-        $node->{checked} = 0 if ( $node->{checked} );
-    }
-    %CurrentAttributes = ();
-    clear_cache($InodeFiles);
+    discard_recent_data();
     return;
 }
 
@@ -1418,13 +1519,13 @@ sub read_backup_list
         $state->{waited} = 0 if ( $is_stable );
         return ($signature, @backups) if ( $is_stable || $state->{waited} >= WAIT_ATTEMPTS );
         $state->{waited}++;
-        select(undef, undef, undef, WAIT_INTERVAL);
+        Time::HiRes::sleep(WAIT_INTERVAL);
     }
 }
 
 # If BackupInfoRead() has returned an empty list, determine the reason. Return an error code if the
 # backup list of the host cannot be read or contains no valid records, and 0 if there are no
-# backups, in which case the file is missing or empty.
+# backups. In this case, the file is missing or empty, and no backups exist on disk.
 sub backup_list_error
 {
     my($state) = @_;
@@ -1435,8 +1536,15 @@ sub backup_list_error
         log_error("the list of backups of $state->{host} is damaged: $file");
         return EIO;
     }
-    return 0 if ( $! == ENOENT && !-e "$file.old" );
-    my $error = $! == ENOENT ? EIO : $! + 0;    # BackupPC has not completed the replacement
+    my $error = $! + 0;
+    if ( $error == ENOENT ) {
+        return 0
+          if ( -d $Bpc->TopDir() . '/pc'
+            && !-e "$file.old"
+            && !names_in($state->{location}, qr/^\d+$/) );
+        $! = $error;    # for the message
+        $error = EIO;   # the data directory is not mounted, or the list is being replaced
+    }
     log_error("can't read the list of backups of $state->{host}: $file: $!");
     return $error;
 }
@@ -1455,10 +1563,10 @@ sub await_renaming
     my $generation = $state->{generation};
     while ( !names_in($backup->{location}, qr/^attrib/)
         && grep { $_ > $backup->{num} } names_in($state->{location}, qr/^\d+$/) ) {
-        die("backup $backup->{num} of $state->{host} is being renamed\n")
+        fail_busy($state->{host}, $backup)
           if ( ($backup->{waited} || 0) >= WAIT_ATTEMPTS );
         $backup->{waited}++;
-        select(undef, undef, undef, WAIT_INTERVAL);
+        Time::HiRes::sleep(WAIT_INTERVAL);
         return if ( has_changed($state, $generation) );
     }
     return;
@@ -1690,9 +1798,13 @@ sub entry_stat
 sub stored_files
 {
     my($state, $backup, $share, $path) = @_;
-    return view_files($state, $backup, $share, $path) if ( $backup->{isLegacy} );
-
     my $location = stored_location($share, $path);
+
+    if ( $backup->{isLegacy} ) {
+        my $files = view_files($state, $backup, $share, $path);
+        $files->{uncertain} = 1 if ( is_any_being_deleted($state, $backup, $location) );
+        return $files;
+    }
     my $backups  = $state->{backups};
     my $first    = $backup->{index};
     my $filled   = $first;
@@ -1725,7 +1837,7 @@ sub stored_files
 # Combine the attributes of a filled backup with the differences of preceding backups, up to the
 # one with the index $first. $sources is a list of pairs of the index of a backup and its
 # attributes, in reverse chronological order. Return a hash with the keys entries, size and, if the
-# attributes of a hardlinked file are uncertain, expires.
+# attributes of a hardlinked file are uncertain or damaged, expires.
 sub combine_attributes
 {
     my($state, $first, $sources) = @_;
@@ -1747,7 +1859,8 @@ sub combine_attributes
     my %status;
     foreach my $name ( keys(%linked) ) {
         $entries{$name} = linked_entry($state, $entries{$name}, $first, $linked{$name});
-        $status{expires} = time + RETRY_TIME if ( $entries{$name}{uncertain} );
+        $status{expires} = time + RETRY_TIME
+          if ( $entries{$name}{uncertain} || $entries{$name}{damaged} );
     }
     my $size = 1 + keys(%linked) + int(keys(%entries) / NODE_LINKS);
     return {entries => \%entries, size => $size, %status};
@@ -1863,9 +1976,9 @@ sub new_attributes
 
 # Find the attrib file with the specified prefix in a directory of a BackupPC 4 backup. Return its
 # name and digest, undef if there is no such file, or nothing if the directory does not exist. The
-# digest is undefined if the name does not contain it, and 0 if there are no attributes. Early
-# versions of BackupPC 4 used an empty file instead. Temporary files, whose names contain a dot, are
-# ignored. They can remain from interrupted backups.
+# digest is 0 if there are no attributes, and undefined if it is not known. Early versions of
+# BackupPC 4 did not add the digest to the name of the file. Temporary files, whose names contain a
+# dot, are ignored. They can remain from interrupted backups.
 #
 # BackupPC creates the new file before it removes the old one. The directory can contain both, or
 # neither may be found if this occurs while the directory is read, which is then repeated.
@@ -1889,8 +2002,25 @@ sub find_attrib
         @files = sort { $time{$b} <=> $time{$a} } @files;
     }
     my($digest) = $files[0] =~ /_(.+)/;
-    $digest = 0 if ( !defined($digest) && is_empty_attrib("$dir/$files[0]") );
+    $digest //= digest_in_file("$dir/$files[0]");
     return ($files[0], $digest);
+}
+
+# Return the digest from an attrib file whose name does not contain it. The file is empty if there
+# are no attributes, for which the result is 0. Otherwise, it contains a number that identifies the
+# format, followed by the digest, and can be compressed. Return undef if this is not the case.
+sub digest_in_file
+{
+    my($file) = @_;
+
+    return 0 if ( is_empty_attrib($file) );
+    foreach my $compress ( 0, 1 ) {
+        my $zio    = BackupPC::XS::FileZIO::open($file, 0, $compress) or return undef;
+        my $length = $zio->read(\my $data, 64);
+        $zio->close();
+        return unpack('x4 H*', $data) if ( $length >= 20 && unpack('N', $data) == DIGEST_FORMAT );
+    }
+    return undef;
 }
 
 # The original method, which is replaced for BackupPC::View below.
@@ -1909,14 +2039,20 @@ sub read_attrib
 
     my $attrib = BackupPC::XS::Attrib::new($compress);
     return $attrib if ( defined($digest) && $digest eq '0' );
-    if ( defined($digest) ) {
-        my $stored = $Bpc->MD52Path(pack('H*', $digest), $compress);
-        my $found  = BackupPC::XS::FileDigest::digest($stored, $compress);
-        return if ( !defined($found) || unpack('H*', $found) ne substr($digest, 0, 32) );
-    }
+    return if ( defined($digest) && !is_intact($digest, $compress) );
     return if ( !$LibraryRead->($attrib, $dir, $file) );
-    return if ( !$attrib->count() && ($digest || !-e "$dir/$file") );
+    return if ( !$attrib->count() );
     return $attrib;
+}
+
+# Return true if the pool contains a file with the specified digest, and its contents match.
+sub is_intact
+{
+    my($digest, $compress) = @_;
+
+    my $stored = $Bpc->MD52Path(pack('H*', $digest), $compress);
+    my $found  = BackupPC::XS::FileDigest::digest($stored, $compress);
+    return defined($found) && unpack('H*', $found) eq substr($digest, 0, 32);
 }
 
 # Return the entry of a hardlinked file with the attributes that are stored by inode number. The
@@ -1942,9 +2078,9 @@ sub linked_entry
         }
         return {%$entry, xattr => undef, %$attributes} if ( $attributes );
     }
-    return $entry if ( length($entry->{digest} // '') );
 
-    # BackupPC stores the attributes of an inode after the entries that refer to it.
+    # BackupPC stores the attributes of an inode after the entries that refer to it. Those in the
+    # entry itself are not used, because they can be outdated.
     my $is_expected = is_receiving($state, $state->{backups}[$last]);
     return {%$entry, $is_expected ? 'uncertain' : 'damaged' => 1};
 }
@@ -1994,23 +2130,24 @@ sub inode_location
 }
 
 # Directories on disk whose attributes could not be read since the list was last cleared.
-my @UnreadableDirs;
+my @FailedDirs;
 
 # Implementation of stored_files() for backups of BackupPC 3.
 sub view_files
 {
     my($state, $backup, $share, $path) = @_;
     my $view = $state->{view};
+    check_converted($state, $backup, stored_location($share, $path));
 
-    @UnreadableDirs = ();
+    @FailedDirs = ();
     undef($view->{dir});    # prevents BackupPC::View from reusing an incomplete result
     my $files = $view->dirAttrib($backup->{num}, $share, $path) || {};
 
-    # BackupPC 3 stores files under their own names. They are available even if the attrib file is
-    # damaged, but not if the directory is unreadable.
+    # BackupPC 3 stores files under their own names. If their attributes cannot be read,
+    # BackupPC::View supplies those of the stored files, whose owners, permissions and types differ.
+    # Private files could then be accessible to other users.
     log_error($_) foreach ( splice(@{$view->{error}}) );
-    my @failed = grep { is_unreadable($_) } @UnreadableDirs;
-    die("can't read the directory $failed[0]\n") if ( @failed );
+    die("can't read the attributes of $FailedDirs[0]\n") if ( @FailedDirs );
 
     # The hash is copied because BackupPC::View retains a reference to it. Unused keys are removed
     # to reduce memory usage by about one third.
@@ -2022,25 +2159,55 @@ sub view_files
     return {entries => \%entries};
 }
 
+# Fail if the attributes that determine the contents of a directory in a BackupPC 3 backup have a
+# checksum and are damaged, which the library does not detect.
+#
+# This applies to backups that were converted with BackupPC_migrateV3toV4. It stores the attributes
+# in the format of BackupPC 4, but does not change the version in the list of backups.
+sub check_converted
+{
+    my($state, $backup, $location) = @_;
+
+    foreach my $source ( required_backups($state, $backup) ) {
+        $source->{isConverted} //= !!names_in($source->{location}, qr/^attrib_/);
+        next if ( !$source->{isConverted} );
+        my $dir = "$source->{location}/$location";
+        my(undef, $digest) = find_attrib($dir, 'attrib');
+        die("can't read the attributes of $dir\n")
+          if ( $digest && !is_intact($digest, $source->{compress}) );
+    }
+    return;
+}
+
 # Replacement for the method read() of BackupPC::XS::Attrib when it is called by BackupPC::View. It
-# differs from the original in two respects:
+# differs from the original in three respects:
 #
 #   - The original renames an empty file called attrib to attrib_0. This function returns an empty
 #     directory instead, without modifying the backup.
 #   - The original reports a directory without read permission as empty. This function fails, and
 #     records the directory, because BackupPC::View does not report all errors.
+#   - The original accepts a shortened file without attributes. This function fails if the directory
+#     contains files, because BackupPC 3 stores the attributes of each of them.
 {
     no warnings 'redefine';
     *BackupPC::XS::Attrib::read = sub {
         my($attrib, $dir, $file) = @_;
 
         $file //= 'attrib';
-        return 1 if ( $file eq 'attrib' && is_empty_attrib("$dir/$file") );
-        my $ok = $LibraryRead->($attrib, $dir, $file)
-          && ($attrib->count() > 0 || !is_unreadable($dir));
-        push(@UnreadableDirs, $dir) if ( !$ok );
+        my $ok = ($file eq 'attrib' && is_empty_attrib("$dir/$file"))
+          || $LibraryRead->($attrib, $dir, $file);
+        $ok &&= !is_unreadable($dir) && !has_files($dir) if ( !$attrib->count() );
+        push(@FailedDirs, $dir) if ( !$ok && (is_unreadable($dir) || -e "$dir/$file") );
         return $ok;
     };
+}
+
+# Return true if a directory of a BackupPC 3 backup contains files on disk.
+sub has_files
+{
+    my($dir) = @_;
+
+    return !!grep { !-d "$dir/$_" } names_in($dir, qr/^f/);
 }
 
 # Return true if a directory exists but cannot be read.
@@ -2104,9 +2271,10 @@ sub is_changing
 # Return true if a directory that does not exist on disk in the backup in progress has been deleted
 # since the preceding backup, which can already contain a part of its attributes.
 #
-# The attributes of the parent directory are updated later, but it is modified on disk. This does
-# not apply to an empty directory, for which BackupPC does not always create a directory on disk, or
-# to one that the preceding backup does not contain either.
+# The attributes of the parent directory are updated later, but it is modified on disk. This also
+# applies if another entry has changed. An empty directory, for which BackupPC does not always
+# create a directory on disk, is therefore considered deleted until the backup is complete. This
+# does not apply to a directory that the preceding backup does not contain either.
 sub is_newly_deleted
 {
     my($state, $share, $path) = @_;
@@ -2125,10 +2293,11 @@ sub is_newly_deleted
 #
 # BackupPC removes the attributes, moves subdirectories, and finally stores the merged attributes.
 # The last step is omitted if they have not changed. As it is not possible to observe this, the
-# merge is considered complete after MERGE_TIME if nothing has been moved.
+# merge is considered complete after MERGE_TIME if nothing has been moved or remains to be moved.
+# The latter applies to a subdirectory that is not a directory in the receiving backup.
 #
-# The list of shares rarely changes, and is not checked, because the top directory of a backup is
-# also modified for other reasons. If the list is missing, load_backup() reports an error.
+# The list of shares is checked by load_backup(), because the top directory of a backup is also
+# modified for other reasons.
 sub is_merging
 {
     my($state, $index, $location) = @_;
@@ -2139,35 +2308,52 @@ sub is_merging
     my $changed = modification_time("$deleted->{location}/$location") || 0;
     return 0 if ( $changed < $since );
     return 0 if ( attrib_time($receiving, $location, 'attrib') >= $changed );
-    return time - $changed < MERGE_TIME
-      || (modification_time("$receiving->{location}/$location") || 0) >= $changed;
+    return 1 if ( time - $changed < MERGE_TIME );
+    return 1 if ( (modification_time("$receiving->{location}/$location") || 0) >= $changed );
+
+    my $stored  = read_attributes($receiving, $location, 1);
+    my $entries = $stored ? $stored->{entries} : {};
+    my @names   = map { $Bpc->fileNameUnmangle($_) }
+      names_in("$deleted->{location}/$location", qr/^f/);
+    return !!grep { !$entries->{$_} || $entries->{$_}{type} != BPC_FTYPE_DIR } @names;
 }
 
 # Return true if BackupPC is deleting a backup and has possibly removed its attributes for a
 # location, which is a directory with files or inodes.
 #
 # The location, or the closest parent directory that still exists, has been modified in this case.
-# If nothing is merged into the preceding backup, there is no other indication. As the modification
-# times of copied backups can differ from the original ones, only recent changes are considered
-# then.
+# If nothing is merged into the preceding backup, because it is stored in full or was made by
+# BackupPC 3, there is no other indication. As the modification times of copied backups can differ
+# from the original ones, only recent changes are considered then. They have a different reason if
+# attributes are added to the backup, which only applies to a backup that is not stored in full.
 sub is_being_deleted
 {
     my($state, $backup, $location) = @_;
     return 0 if ( $backup->{type} eq 'active' );
 
     my $preceding = $backup->{index} ? $state->{backups}[$backup->{index} - 1] : undef;
-    if ( $preceding && $preceding->{noFill} ) {
+    if ( $preceding && $preceding->{noFill} && !$preceding->{isLegacy} && !$backup->{isLegacy} ) {
         my $since = deletion_time($state, $preceding) or return 0;
         return last_change($backup, $location) >= $since;
     }
-    return 0 if ( is_receiving($state, $backup) );    # modified for this reason
+    return 0 if ( $backup->{noFill} && is_receiving($state, $backup) );
     my $changed = last_change($backup, $location);
     return $changed > (modification_time("$state->{location}/backups") || 0)
       && time - $changed < REMOVAL_TIME;
 }
 
-# If BackupPC is merging the next backup into the specified one, return the time at which this
-# began, and 0 otherwise. When it is complete, the list of backups is replaced.
+# Return true if BackupPC is deleting a location in a BackupPC 3 backup, or in an earlier one on
+# which its contents are based.
+sub is_any_being_deleted
+{
+    my($state, $backup, $location) = @_;
+
+    return !!grep { is_being_deleted($state, $_, $location) } required_backups($state, $backup);
+}
+
+# If BackupPC is merging the next backup into the specified one, or is deleting a part of the
+# latter, return the time at which this began, and 0 otherwise. When a merge is complete, the list
+# of backups is replaced.
 sub deletion_time
 {
     my($state, $backup) = @_;
@@ -2260,6 +2446,7 @@ sub fail_busy
 #   backup      Record of the backup in the 'backups' file
 #   host        Name of the host
 #   generation  Generation of the host state from which the directory was loaded
+#   revision    Revision of the host state from which the directory was loaded
 #   uncertain   Directory in a backup: true if BackupPC is changing it, so that only its
 #               subdirectories are accessible
 #   volatile    True if the directory depends on the backups of all hosts. Such directories are
@@ -2356,11 +2543,12 @@ sub load_backup
     # shares of the backup for which it was previously called.
     my $list =
       $backup->{isLegacy}
-      ? {entries => {map { $_ => undef } $state->{view}->shareList($backup->{num})}}
+      ? legacy_shares($state, $backup)
       : stored_files($state, $backup, '', '');
-    fail_busy($state->{host}, $backup) if ( $list->{uncertain} );
     my $shares = $list->{entries};
-    if ( !%$shares && $backup->{type} ne 'active' && has_share_directories($state, $backup) ) {
+    fail_busy($state->{host}, $backup)
+      if ( $list->{uncertain} || is_merging_shares($state, $backup, $shares) );
+    if ( !%$shares && $backup->{type} ne 'active' && share_directories($state, $backup) ) {
         die("the list of shares is missing from backup $backup->{num} of $state->{host}\n");
     }
 
@@ -2376,46 +2564,87 @@ sub load_backup
     return load_layers($state, $backup, $tree->{layers}, $tree);
 }
 
-# Fail if a backup, or a later one on which it depends, is in the list but does not exist on disk.
-# Its contents would otherwise appear to be those of the next backup. When BackupPC deletes a
-# backup, its directory is removed shortly before the list is updated. This does not affect the
-# preceding backup if the attributes have been merged into it.
+# Return the list of shares of a BackupPC 3 backup, which does not contain their attributes, in the
+# format of stored_files().
+sub legacy_shares
+{
+    my($state, $backup) = @_;
+
+    check_converted($state, $backup, '');
+    my @shares = $state->{view}->shareList($backup->{num});
+    return {
+        entries   => {map { $_ => undef } @shares},
+        uncertain => is_any_being_deleted($state, $backup, ''),
+    };
+}
+
+# Return the records of the backups that determine the contents of a backup, beginning with the
+# backup itself. Unless it is stored in full, it is based on other backups up to one that is: on
+# earlier ones of lower levels in the case of BackupPC 3, and on the next ones otherwise.
+sub required_backups
+{
+    my($state, $backup) = @_;
+
+    my($i, $backups) = ($backup->{index}, $state->{backups});
+    my @others =
+      $backup->{isLegacy}
+      ? reverse(@{$backups}[0 .. $i - 1])
+      : @{$backups}[$i + 1 .. $#$backups];
+    my @required = ($backup);
+    foreach my $other ( @others ) {
+        last if ( !$required[-1]{noFill} );
+        next if ( $backup->{isLegacy} && $other->{level} >= $required[-1]{level} );
+        push(@required, $other);
+    }
+    return @required;
+}
+
+# Fail if a backup, or another one on which it depends, does not exist on disk or is missing from
+# the list. Its contents would otherwise be incomplete, or appear to be those of the next backup.
+# When BackupPC deletes a backup, its directory is removed shortly before the list is updated. This
+# does not affect the preceding backup if the attributes have been merged into it.
 sub check_existence
 {
     my($state, $backup) = @_;
 
-    my $backups = $state->{backups};
-    foreach my $i ( $backup->{index} .. $#$backups ) {
-        my $source = $backups->[$i];
-        if ( !-d $source->{location} ) {
-            await_renaming($state, $source);
-            my $is_merged = $i && deletion_time($state, $backups->[$i - 1]);
-            if ( !$is_merged && !-d $source->{location} ) {
-                my $changed = modification_time($state->{location}) || 0;
-                fail_busy($state->{host}, $source) if ( time - $changed < UPDATE_TIME );
-                log_error(
-                    "$source->{location} does not exist, although it is in the list of backups");
-                die({errno => EIO});
-            }
-        }
-        last if ( $source->{isLegacy} || !$source->{noFill} );
+    my @required = required_backups($state, $backup);
+    foreach my $source ( @required ) {
+        next if ( -d $source->{location} );
+        await_renaming($state, $source);
+        my $i = $source->{index};
+        next if ( $i && deletion_time($state, $state->{backups}[$i - 1]) );
+        next if ( -d $source->{location} );
+        my $changed = modification_time($state->{location}) || 0;
+        fail_busy($state->{host}, $source) if ( time - $changed < UPDATE_TIME );
+        log_error("$source->{location} does not exist, although it is in the list of backups");
+        die({errno => EIO});
     }
-    return;
+    return if ( !$required[-1]{noFill} );
+    log_error("backup $backup->{num} of $state->{host} is based on a backup that is not in the list"
+          . " of backups");
+    die({errno => EIO});
 }
 
-# Return true if a backup contains share directories on disk. A backup that is stored as a set of
-# differences also depends on the later backups up to the next one that is stored in full. The names
-# of shares, files and directories are stored with the prefix "f".
-sub has_share_directories
+# Return true if BackupPC is merging another backup into the specified one, or into one on which it
+# depends, and a share is missing from its list. BackupPC moves the directory of a share before it
+# adds the share to the list.
+sub is_merging_shares
+{
+    my($state, $backup, $shares) = @_;
+
+    return 0 if ( $backup->{isLegacy} );
+    return 0 if ( !grep { deletion_time($state, $_) } required_backups($state, $backup) );
+    return !!grep { !$shares->{$_} } share_directories($state, $backup);
+}
+
+# Return the names of the shares whose directories exist on disk in a backup, or in another one on
+# which it depends. The names of shares, files and directories are stored with the prefix "f".
+sub share_directories
 {
     my($state, $backup) = @_;
 
-    my $backups = $state->{backups};
-    foreach my $source ( @{$backups}[$backup->{index} .. $#$backups] ) {
-        return 1 if ( names_in($source->{location}, qr/^f/) );
-        last if ( !$source->{noFill} );
-    }
-    return 0;
+    return map { $Bpc->fileNameUnmangle($_) }
+      map { names_in($_->{location}, qr/^f/) } required_backups($state, $backup);
 }
 
 # Load a directory in a backup, by merging its layers and adding the shares directly below it.
@@ -2503,7 +2732,7 @@ sub load_versions
 {
     my($state, $history, $path) = @_;
     my($is_same, $has_directories) = @{$Histories{$history}}{qw(isSame directories)};
-    my(%entries, @links, $previous, $expires);
+    my(%entries, @links, @withheld, $previous, $expires);
     my $known = {};    # contents of the directory in the preceding backup
 
     # Relative links remain valid if the filesystem is accessed through another path.
@@ -2513,8 +2742,8 @@ sub load_versions
     foreach my $backup ( @$backups ) {
         next if ( $backup->{type} eq 'active' );
 
-        # Skip a backup in which the path is damaged, so that the other versions remain
-        # accessible. Loading can take several seconds, and is not repeated on every access.
+        # Skip a backup in which the path is damaged or uncertain, so that the other versions
+        # remain accessible. Loading can take several seconds, and is not repeated on every access.
         my $location = "/$state->{host}/$backup->{num}$path";
         my($entry, $dir);
         my $ok = eval {
@@ -2526,6 +2755,7 @@ sub load_versions
         if ( !$ok ) {
             log_error($@) if ( !ref($@) );
             $expires = time + RETRY_TIME;
+            push(@withheld, $dir->{entries}) if ( $dir );
         }
         next if ( !$ok || !$entry );
 
@@ -2546,6 +2776,15 @@ sub load_versions
             restrict_access($version, $found) if ( $found->{type} == BPC_FTYPE_DIR );
         }
     }
+
+    # The subdirectories of an uncertain directory remain accessible, and the histories include
+    # their contents. Their permissions therefore have to apply as well.
+    foreach my $found ( @withheld ) {
+        foreach my $name ( grep { $entries{$_} } keys(%$found) ) {
+            restrict_access($entries{$name}, $found->{$name})
+              if ( $found->{$name}{type} == BPC_FTYPE_DIR );
+        }
+    }
     add_entry(\%entries, @$_) foreach ( @links );
     return {entries => \%entries, expires => $expires};
 }
@@ -2558,7 +2797,7 @@ sub load_versions
 sub restrict_access
 {
     my($version, $found) = @_;
-    my $mode = $found->{mode} & 07777;
+    my $mode = $found->{mode} & oct('7777');
 
     # The group permissions of a directory with an ACL are the mask, and not those of the group.
     $mode &= ~S_IRWXG if ( $found->{xattr} && kernel_acls($found)->{'system.posix_acl_access'} );
@@ -2655,14 +2894,20 @@ sub get_directory
     return $dir;
 }
 
-# Return true if a cached directory is based on the current backup list of its host.
+# Return true if a cached directory is based on the current backup list of its host. A time of
+# expiry in the distant future indicates that the clock has been set back.
 sub is_current
 {
     my($dir) = @_;
 
-    return 0 if ( $dir->{volatile} || ($dir->{expires} && time >= $dir->{expires}) );
-    my $host = $dir->{host};
-    return !defined($host) || host_state($host)->{generation} == $dir->{generation};
+    return 0 if ( $dir->{volatile} );
+    if ( $dir->{expires} ) {
+        my $remaining = $dir->{expires} - time;
+        return 0 if ( $remaining <= 0 || $remaining > RETRY_TIME );
+    }
+    return 1 if ( !defined($dir->{host}) );
+    my $state = host_state($dir->{host});
+    return $state->{generation} == $dir->{generation} && $state->{revision} == $dir->{revision};
 }
 
 # Load the directory at $path. If the backup list of the host changes in the meantime, the result
@@ -2680,18 +2925,15 @@ sub load_directory
         my $host  = $entry->{host} // $parent->{host};
         my $state = host_state($host);
         die({errno => $state->{error}}) if ( $state->{error} );
-        my $generation = $state->{generation};
+        my($generation, $revision) = @{$state}{qw(generation revision)};
         next if ( ($parent->{generation} // $generation) != $generation );
 
-        if ( $CurrentSecond != time ) {
-            $CurrentSecond = time;
-            %CurrentAttributes = ();
-        }
+        discard_current_attributes();
         my $dir   = eval { load_contents($state, $entry, $parent, $name) };
         my $error = $@;
         next if ( has_changed($state, $generation) );
         die($error) if ( !$dir );
-        @{$dir}{qw(host generation)} = ($host, $generation);
+        @{$dir}{qw(host generation revision)} = ($host, $generation, $revision);
 
         # In the preceding backups, a directory that has replaced a file appears to be empty. As
         # long as its parent directory is uncertain, it is not known whether it existed.
@@ -2736,15 +2978,25 @@ sub find_entry
 
 # Return the entry of the file to which a BackupPC 3 hardlink refers. The hardlink is stored as a
 # file that contains the path of its target within the share.
+#
+# The directory of the target is checked in the same way as if it were listed. It is retained for up
+# to a second, because many hardlinks can refer to the same directory.
 sub resolve_hardlink
 {
     my($dir, $name, $entry) = @_;
 
-    my $share = child_layers($dir, $name, $entry)->[0][0];
-    my $view  = host_state($dir->{host})->{view};
+    my $state  = host_state($dir->{host});
+    my $backup = $dir->{backup};
+    my $share  = child_layers($dir, $name, $entry)->[0][0];
+    discard_current_attributes();
     foreach ( 1 .. MAX_HARDLINKS ) {
         (my $path = read_whole($entry)) =~ s{^(?:\.?/+)+}{};    # tar can store "./etc/fstab"
-        $entry = $view->fileAttrib($dir->{backup}{num}, $share, "/$path")
+        my($parent, $file) = "/$path" =~ m{^(.*?)/+([^/]*)\z}s;
+        my $location = "$backup->{location}/" . stored_location($share, $parent);
+        my $files    = $CurrentAttributes{$location} ||=
+          stored_files($state, $backup, $share, $parent);
+        fail_busy($dir->{host}, $backup) if ( $files->{uncertain} );
+        $entry = $files->{entries}{$file}
           or die("the target of the hardlink is missing: /$path\n");
         return $entry if ( $entry->{type} != BPC_FTYPE_HARDLINK );
     }
@@ -2764,10 +3016,11 @@ sub open_contents
 
     # Only files of BackupPC 3 backups have a path. If it is /dev/null, there are no contents.
     my $file = $entry->{fullPath} // '/dev/null';
-    if ( length($entry->{digest} // '') ) {
+    if ( $entry->{damaged} ) {
+        # The digest in the directory can be that of previous contents.
+        die("the attributes of this hardlinked file are missing or damaged\n");
+    } elsif ( length($entry->{digest} // '') ) {
         $file = $Bpc->MD52Path($entry->{digest}, $entry->{compress});
-    } elsif ( $entry->{damaged} ) {
-        die("the attributes of this hardlinked file are missing\n");
     } elsif ( $file eq '/dev/null' && $entry->{size} ) {
         die("the backup does not include the contents of this file ($entry->{size} bytes)\n");
     }
@@ -2796,7 +3049,7 @@ sub read_whole
     $zio->close();
     my $digest = substr($entry->{digest} // '', 0, 16);
     die("the stored contents are damaged\n")
-      if ( $length <= 0 || $rest < 0 || (length($digest) && md5($data) ne $digest) );
+      if ( $length <= 0 || $rest != 0 || (length($digest) && md5($data) ne $digest) );
     return $data;
 }
 
@@ -2952,7 +3205,7 @@ sub acl_from_rsync
     return if ( length($data) < 16 || length($data) % 8 );
     my($owner, $group, $mask, $other, @named) = unpack('V*', $data);
     if ( defined($mode) ) {
-        $mode &= 0777;    # the setgid bit could otherwise result in the value RSYNC_ACL_UNSET
+        $mode &= oct('777');    # the setgid bit could otherwise result in the value RSYNC_ACL_UNSET
         $owner = $mode >> 6 if ( $owner == RSYNC_ACL_UNSET );
         $group = $mode >> 3 if ( $group == RSYNC_ACL_UNSET );
         $other = $mode      if ( $other == RSYNC_ACL_UNSET );
@@ -2990,6 +3243,9 @@ sub acl_from_rsync
 # Versions of the attributes that the kernel has received: path => reference to a string
 my $Reported = new_cache(\MAX_REPORTED);
 
+# Versions of the files whose contents the kernel can have cached, in the same format
+my $Opened = new_cache(\MAX_REPORTED);
+
 # Return the attributes of a file.
 sub fuse_getattr
 {
@@ -3014,11 +3270,14 @@ sub fuse_readlink
     return $entry->{target} if ( defined($entry->{target}) );
 
     my $target = read_whole($entry);
-    if ( $CorrectLinks && $target =~ m{^/} ) {
-        $target =~ s{^(?:/+\.\.?(?=/|\z))+}{};    # the parent directory of "/" is "/" itself
-        $target = "$MountPoint/all/$dir->{host}/$dir->{backup}{num}$target";
-    }
-    return $target;
+    return $target if ( !$CorrectLinks || $target !~ m{^/} );
+
+    # The parent directory of "/" is "/" itself. Without the names ".." that refer to it, the target
+    # cannot be outside of the backup.
+    my $depth = 0;
+    my @names = grep { $_ eq '..' ? $depth && $depth-- : ++$depth }
+      grep { $_ ne '' && $_ ne '.' } split(/\//, $target);
+    return join('/', "$MountPoint/all/$dir->{host}/$dir->{backup}{num}", @names);
 }
 
 # Return the contents of a directory. The type and inode number of each entry are included, which
@@ -3084,6 +3343,21 @@ sub needs_refresh
     return !$reported || $$reported ne attribute_version($entry);
 }
 
+# Return true if the kernel can retain the contents of a file that it has cached. They are outdated
+# if BackupPC has replaced the backup under the same number, even if the size and modification time
+# of the file are unchanged. A file whose previous version is not known is read again.
+sub keeps_cache
+{
+    my($path, $entry, $backup) = @_;
+    return 0 if ( !$MountOptions{auto_cache} );
+    return 1 if ( $backup->{isStable} );
+
+    my $version = attribute_version($entry);
+    my $opened  = cached($Opened, $path);
+    remember($Opened, $path, \$version, 1);
+    return $opened && $$opened eq $version && !can_change($backup);
+}
+
 # Open a file. The file handle is a hash with the following keys:
 #
 #   zio         BackupPC::XS::FileZIO object, which is missing for an empty file
@@ -3091,7 +3365,7 @@ sub needs_refresh
 #   size        Size of the file as recorded in the backup
 sub fuse_open
 {
-    my($path) = @_;
+    my($path, $flags, $info) = @_;
 
     my($entry, $dir) = find_entry($path);
     return -ENOENT() if ( !$entry );
@@ -3106,6 +3380,7 @@ sub fuse_open
     my $zio = open_contents($entry);
     return -($! + 0) if ( !defined($zio) );
     $OpenFiles++;
+    $info->{keep_cache} = keeps_cache($path, $entry, $dir->{backup}) ? 1 : 0;
     return (0, {zio => $zio, position => 0, size => $entry->{size}});
 }
 
@@ -3186,11 +3461,11 @@ sub stored_md5
 {
     my($entry) = @_;
 
-    return if ( $entry->{type} != BPC_FTYPE_FILE );
+    return if ( $entry->{type} != BPC_FTYPE_FILE || $entry->{damaged} );
 
     # If different files have the same checksum, BackupPC appends a number to the digest.
     return unpack('H32', $entry->{digest}) if ( length($entry->{digest} // '') );
-    return if ( $entry->{size} || $entry->{damaged} );
+    return if ( $entry->{size} );
     return md5_hex('');
 }
 
@@ -3370,11 +3645,12 @@ sub parse_command_line
     pod2usage(-exitval => 2, -verbose => 0) if ( !$ok );
     pod2usage(-exitval => 2, -verbose => 0, -message => "$Program: specify one mount point")
       if ( @ARGV != 1 );
+    pod2usage(-exitval => 2, -verbose => 0,
+        -message => "$Program: the mount options allow_root and allow_other cannot be combined")
+      if ( $MountOptions{allow_root} && $MountOptions{allow_other} );
 
     die("$ARGV[0] is not a directory\n") if ( !-d $ARGV[0] );
     $MountPoint = abs_path($ARGV[0]) // die("can't determine the path of $ARGV[0]: $!\n");
-    die("the mount options allow_root and allow_other cannot be combined\n")
-      if ( $MountOptions{allow_root} && $MountOptions{allow_other} );
     return;
 }
 
@@ -3389,15 +3665,14 @@ sub mount_options
     # This option in /etc/fstab applies to the start of the system, and is unknown to FUSE.
     delete($MountOptions{nofail});
 
+    # These options would replace the stored permissions and owners of all files.
+    delete(@MountOptions{qw(umask uid gid)});
+
     # Use the inode numbers supplied by this program instead of those generated by FUSE.
     $MountOptions{use_ino} = 1;
 
-    # These options replace the default method of caching file contents.
-    delete($MountOptions{auto_cache})
-      if ( $MountOptions{kernel_cache} || $MountOptions{direct_io} );
-
     my @options;
-    foreach my $name ( sort(keys(%MountOptions)) ) {
+    foreach my $name ( grep { $_ ne 'auto_cache' } sort(keys(%MountOptions)) ) {
         push(@options, $MountOptions{$name} eq '1' ? $name : $name . $MountOptions{$name});
     }
     return join(',', @options);
@@ -3430,15 +3705,23 @@ sub check_access
 # default locations.
 sub open_backuppc
 {
-    local $ENV{PATH} = $ENV{PATH};    # new() replaces it by the setting MyPath of BackupPC
-    my $bpc = BackupPC::Lib->new($TopDir, undef, $ConfDir // '', 1)
-      or die("can't read the BackupPC configuration\n");
-
-    # Paths in config.pl take precedence over the arguments, but refer to the original location of
-    # the data. Restore the specified paths.
     my %paths;
     $paths{TopDir}  = $TopDir  if ( defined($TopDir) );
     $paths{ConfDir} = $ConfDir if ( defined($ConfDir) );
+
+    # The library of Debian ignores the arguments, and reads config.pl from the default location.
+    require BackupPC::Storage;
+    my $new_storage = BackupPC::Storage->can('new');
+    no warnings 'redefine';
+    local *BackupPC::Storage::new = sub {
+        my($class, $defaults) = @_;
+        return $new_storage->($class, {%$defaults, %paths});
+    };
+    my $bpc = BackupPC::Lib->new($TopDir, undef, $ConfDir // '', 1)
+      or die("can't read the BackupPC configuration\n");
+
+    # Paths in config.pl take precedence, but refer to the original location of the data. Restore
+    # the specified paths.
     if ( %paths ) {
         $bpc->{storage}->setPaths(\%paths);
         @{$bpc}{keys(%paths)} = values(%paths);
@@ -3468,23 +3751,58 @@ sub check_hosts
 my $ReadyPipe;        # signals a successful mount to the original process
 my $IsMounted = 0;    # true when the filesystem has been mounted
 
+# Signals that terminate the program.
+my @Signals = qw(INT TERM HUP QUIT);
+
+# Block the signals that are handled by the program, and return the previous signal mask. This
+# prevents their loss while a process is created.
+sub block_signals
+{
+    my $signals  = POSIX::SigSet->new(SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGCHLD);
+    my $previous = POSIX::SigSet->new();
+    sigprocmask(SIG_BLOCK, $signals, $previous) or die("can't block signals: $!\n");
+    return $previous;
+}
+
+# Restore a signal mask returned by block_signals().
+sub restore_signals
+{
+    my($previous) = @_;
+
+    sigprocmask(SIG_SETMASK, $previous) or die("can't restore the signals: $!\n");
+    return;
+}
+
 # Continue in the background. The original process waits until the filesystem is mounted, and
-# reports a failure in its exit status.
+# reports a failure in its exit status. If it is terminated in the meantime, so is the other one.
+# It ends without the usual cleanup, during which a signal would only terminate the original process.
 sub daemonize
 {
     pipe(my $reader, $ReadyPipe) or die("can't create a pipe: $!\n");
-    my $pid = fork();
-    die("can't fork: $!\n") if ( !defined($pid) );
+    my $previous = block_signals();
+    my $pid = fork() // die("can't fork: $!\n");
     if ( $pid ) {
+        $SIG{$_} = sub { kill('TERM', $pid) } foreach ( @Signals );
+        restore_signals($previous);
         close($ReadyPipe);
-        exit(0) if ( defined(readline($reader)) );
+        POSIX::_exit(0) if ( defined(readline($reader)) );
         print STDERR "$Program: mounting on '$MountPoint' failed\n";
-        exit(1);
+        POSIX::_exit(1);
     }
+    restore_signals($previous);
     close($reader);
     setsid() or die("can't start a new session: $!\n");
     chdir('/') or die("can't change to /: $!\n");
     open(STDIN, '<', '/dev/null') or die("can't read /dev/null: $!\n");
+    return;
+}
+
+# Detach a background process from the terminal or pipe of the original process.
+sub discard_output
+{
+    foreach my $stream ( *STDOUT, *STDERR ) {
+        open($stream, '>', '/dev/null') or log_error("can't write to /dev/null: $!");
+    }
     return;
 }
 
@@ -3495,9 +3813,7 @@ sub fuse_init
     if ( $ReadyPipe ) {
         openlog($Program, 'pid', 'daemon');
         $LogToSyslog = 1;
-        foreach my $stream ( *STDOUT, *STDERR ) {
-            open($stream, '>', '/dev/null') or log_error("can't write to /dev/null: $!");
-        }
+        discard_output();
         syswrite($ReadyPipe, "mounted\n");
         close($ReadyPipe);
         undef($ReadyPipe);
@@ -3505,31 +3821,58 @@ sub fuse_init
     return;
 }
 
-# Unmount the filesystem when the program is terminated by a signal. Otherwise, the mount point
-# would remain in an unusable state. SIGPIPE is ignored, because it only indicates that messages
-# cannot be delivered, for example if the output is piped to a program that has ended.
+# Wait for the process that serves the filesystem, and return its exit status. Unmount the
+# filesystem if this program is terminated by a signal or if the server crashes. Otherwise, the
+# mount point would remain in an unusable state.
 #
-# The handlers are installed with sigaction(), because Perl defers regular signal handlers until
-# control returns from the FUSE library, which can take indefinitely. The program ends when the
-# library detects the unmount. A lazy unmount is used to support filesystems that are in use.
-sub handle_signals
+# A separate process is required for this purpose. Perl defers signal handlers until control returns
+# from the FUSE library, which can take indefinitely, and a handler that interrupts the library
+# could damage its memory. The server therefore ignores these signals. It ends when the library
+# detects the unmount.
+#
+# The signals are blocked except while this function waits. The number of signals that Perl can
+# defer is limited, whereas the kernel combines blocked signals.
+sub supervise
 {
-    # The first command that is installed is executed. Systems with only FUSE 3 programs can lack
-    # fusermount. The command umount requires root, who can mount without any of the others.
+    my($server) = @_;
+
+    if ( $ReadyPipe ) {
+        close($ReadyPipe);
+        discard_output();
+    }
+
+    # If a signal arrives before the filesystem is mounted, try again. After the unmount, another
+    # program can use the mount point, which must not be affected.
+    my $is_unmounted = 0;
+    my $attempts     = 0;
+    $SIG{$_} = sub { $attempts = WAIT_ATTEMPTS } foreach ( @Signals );
+    while ( waitpid($server, WNOHANG) != $server ) {
+        if ( $attempts && !$is_unmounted ) {
+            $is_unmounted = unmount();
+            $attempts--;
+            Time::HiRes::sleep(WAIT_INTERVAL) if ( !$is_unmounted );
+        } else {
+            sigsuspend(POSIX::SigSet->new());
+        }
+    }
+    return $? >> 8 if ( !($? & 127) );
+    unmount() if ( !$is_unmounted );
+    return 1;
+}
+
+# Unmount the filesystem. A lazy unmount is used to support filesystems that are in use. The first
+# command that is installed is executed. Systems with only FUSE 3 programs can lack fusermount. The
+# command umount requires root, who can mount without any of the others. Return true if successful.
+sub unmount
+{
     my @commands = (['fusermount', '-u', '-z'], ['fusermount3', '-u', '-z'], ['umount', '-l']);
 
-    my $unmount = sub {
-        my $pid = fork();
-        return if ( !defined($pid) || $pid );
-        no warnings 'exec';
-        exec(@$_, $MountPoint) foreach ( @commands );
-        POSIX::_exit(1);
-    };
-    foreach my $signal ( SIGINT, SIGTERM, SIGHUP ) {
-        sigaction($signal, POSIX::SigAction->new($unmount));
+    no warnings 'exec';
+    foreach my $command ( @commands ) {
+        my $status = system(@$command, $MountPoint);
+        return $status == 0 if ( $status != -1 );
     }
-    $SIG{PIPE} = 'IGNORE';
-    return;
+    return 0;
 }
 
 # Return the list of FUSE callbacks: name => function.
@@ -3565,8 +3908,8 @@ sub operations
     return map { $_ => guarded($_, $operations{$_}) } keys(%operations);
 }
 
-# Mount the filesystem and process requests until it is unmounted. Return the exit status.
-sub main
+# Process the command line, open BackupPC and continue in the background if required.
+sub prepare
 {
     parse_command_line();
     check_access();
@@ -3574,8 +3917,13 @@ sub main
     $Bpc = open_backuppc();
     check_hosts();
     daemonize() if ( !$Foreground );
-    handle_signals();
+    $SIG{PIPE} = 'IGNORE';    # the output can be piped to a program that has ended
+    return;
+}
 
+# Mount the filesystem and process requests until it is unmounted. Return the exit status.
+sub serve
+{
     # The BackupPC libraries are not thread-safe, which requires single-threaded operation.
     Fuse::main(
         mountpoint => $MountPoint,
@@ -3584,6 +3932,22 @@ sub main
         operations(),
     );
     return $IsMounted ? 0 : 1;    # FUSE has displayed the reason for a failure
+}
+
+# Run the program, which consists of two processes, see supervise(). Return the exit status.
+sub main
+{
+    prepare();
+
+    my $previous = block_signals();
+    $SIG{CHLD} = sub { };    # ends the wait
+    my $server = fork() // die("can't fork: $!\n");
+    return supervise($server) if ( $server );
+
+    @SIG{@Signals} = ('IGNORE') x @Signals;
+    $SIG{CHLD} = 'DEFAULT';
+    restore_signals($previous);
+    return serve();
 }
 
 # The tests load this file without executing it.

@@ -66,9 +66,25 @@ SampleBackups::store_inode('alpha', 0, 7, $Linked);
 SampleBackups::backups($Bpc, 'alpha', {num => 0});
 {
     open(my $hosts, '>>', "$Top/conf/hosts") or die("Can't change the list of hosts: $!\n");
-    print $hosts "growing 0 test\n";
+    print $hosts "growing 0 test\nreplaced 0 test\n";
     close($hosts) or die("Can't change the list of hosts: $!\n");
 }
+
+# Store the backup of host "replaced".
+sub store_replaced
+{
+    my($text, $time) = @_;
+
+    unlink(glob("$Top/pc/replaced/0/fhome/attrib*"));
+    SampleBackups::store($Bpc, 'replaced', 0, {
+        ''   => {'' => {home => SampleBackups::directory()}},
+        home => {'' => {notes => SampleBackups::file($text)}},
+    });
+    SampleBackups::backups($Bpc, 'replaced', {num => 0, type => 'partial', endTime => $time});
+    return;
+}
+store_replaced("AAAA\n", 1_700_000_100);
+
 SampleBackups::store($Bpc, 'growing', 0, {
     ''   => {'' => {home => SampleBackups::directory()}},
     home => {'' => {map { $_ => SampleBackups::file("short\n") } qw(cat cp tar rsync)}},
@@ -248,6 +264,15 @@ subtest 'file that grows during a backup' => sub {
     }
 };
 
+# The backup is replaced, but the size and modification time of the file are the same.
+subtest 'file with other contents of the same size' => sub {
+    my $file = "$Mount/all/replaced/0/home/notes";
+    is(read_file($file), "AAAA\n", 'previous contents');
+    store_replaced("BBBB\n", 1_700_009_999);
+    sleep(2.1);
+    is(read_file($file), "BBBB\n", 'new contents');
+};
+
 subtest 'damaged file' => sub {
     open(my $fh, '<', "$Data/short") or die("Can't open the damaged file: $!\n");
     my($status, $data);
@@ -272,7 +297,7 @@ subtest 'read-only' => sub {
 };
 
 subtest 'signals' => sub {
-    foreach my $signal ( qw(INT TERM HUP) ) {
+    foreach my $signal ( qw(INT TERM HUP QUIT) ) {
         ok($Child || mount_samples(), "mounted before SIG$signal");
         kill($signal, $Child) for ( 1, 2 );
         ok(has_ended(), 'the program ends');
@@ -284,6 +309,83 @@ subtest 'signals' => sub {
     ok(wait_until(sub { !is_mounted() }), 'unmounted although a file is open');
     close($fh);
     ok(has_ended(), 'the program ends when the file is closed');
+
+    # The filesystem is mounted by another process after the program has unmounted it.
+    ok(mount_samples(), 'mounted');
+    open($fh, '<', "$Data/data/large") or die("Can't open a file: $!\n");
+    my $previous = $Child;
+    kill('TERM', $previous);
+    ok(wait_until(sub { !is_mounted() }), 'unmounted although a file is open');
+    ok(mount_samples(), 'mounted again');
+    kill('TERM', $previous);
+    sleep(0.5);    # sufficient for an unmount
+    close($fh);
+    ok(wait_until(sub { waitpid($previous, 1) == $previous }), 'the first program ends');
+    ok(is_mounted(), 'the second mount is not affected');
+    kill('TERM', $Child);
+    ok(has_ended() && !is_mounted(), 'unmounted');
+};
+
+# Return the process ID of the server, which is a child process of the program.
+sub server
+{
+    my $id;
+    wait_until(sub { ($id) = grep { parent($_) == $Child } programs() });
+    return $id;
+}
+
+# Return the process ID of the parent of a process, or 0 if the process does not exist.
+sub parent
+{
+    my($id) = @_;
+
+    return (read_file("/proc/$id/stat") // '') =~ /^\d+ \(.*\) \S (\d+)/s ? $1 : 0;
+}
+
+subtest 'signals while the filesystem is in use' => sub {
+    foreach my $round ( 1 .. 3 ) {
+        ok(mount_samples(), 'mounted');
+        my $server = server();
+        my $reader = fork() // die("Can't fork: $!\n");
+        if ( !$reader ) {
+            open($_, '>', '/dev/null') foreach ( *STDOUT, *STDERR );
+            exec('find', "$Mount/all", '-printf', '%s', '-exec', 'cat', '{}', ';')
+              or POSIX::_exit(1);
+        }
+        sleep(0.1 * $round);
+        foreach ( 1 .. 100 ) {
+            kill($_, $server, $Child) foreach ( qw(TERM HUP INT) );
+        }
+        waitpid($reader, 0);
+        ok(wait_until(sub { waitpid($Child, 1) == $Child }), 'the program ends');
+        is($?, 0, 'exit status');
+        undef($Child);
+        ok(!is_mounted(), 'unmounted');
+    }
+};
+
+subtest 'signal before the filesystem is mounted' => sub {
+    foreach my $delay ( map { 0.02 * $_ } 1 .. 10 ) {
+        $Child = fork() // die("Can't fork: $!\n");
+        if ( !$Child ) {
+            open(STDERR, '>', '/dev/null');
+            exec($^X, $Script, '-f', '-o', 'no_default_permissions', '--topdir', $Top,
+                '--config-dir', "$Top/conf", $Mount) or POSIX::_exit(1);
+        }
+        sleep($delay);
+        kill('TERM', $Child);
+        ok(has_ended() && !is_mounted(), "after $delay seconds");
+    }
+};
+
+subtest 'server terminated' => sub {
+    ok(mount_samples(), 'mounted');
+    my $server = server() or return fail('server');
+    kill('KILL', $server);
+    ok(wait_until(sub { waitpid($Child, 1) == $Child }), 'the program ends');
+    is($? >> 8, 1, 'exit status');
+    undef($Child);
+    ok(!is_mounted(), 'unmounted');
 };
 
 subtest 'messages cannot be delivered' => sub {
@@ -294,6 +396,51 @@ subtest 'messages cannot be delivered' => sub {
     ok(-d "$Data/data", 'the filesystem remains accessible');
     kill('TERM', $Child);
     ok(has_ended() && !is_mounted(), 'unmounted');
+};
+
+# Return the process IDs of the programs that use the mount point of this test.
+sub programs
+{
+    return grep { (read_file("/proc/$_/cmdline") // '') =~ /backuppc-fusefs\.pl.*\0\Q$Mount\E\0/s }
+      map { m{(\d+)$} } glob('/proc/[0-9]*');
+}
+
+subtest 'background' => sub {
+    my @options = ('-o', 'no_default_permissions', '--topdir', $Top, '--config-dir', "$Top/conf");
+    is(system($^X, $Script, @options, $Mount), 0, 'exit status');
+    ok(is_mounted(), 'mounted when the original process ends');
+    my @found = programs();
+    is(scalar(@found), 2, 'program and server');
+    ($Child) = grep { my $id = $_; grep { parent($_) == $id } @found } @found;
+    is(readlink("/proc/$_/cwd"), '/', 'working directory') foreach ( @found );
+    foreach my $stream ( 0 .. 2 ) {
+        is(readlink("/proc/$_/fd/$stream"), '/dev/null', "standard stream $stream")
+          foreach ( @found );
+    }
+    kill('TERM', $Child);
+    ok(wait_until(sub { !programs() }) && !is_mounted(), 'unmounted');
+    undef($Child);
+};
+
+subtest 'original process terminated during the start' => sub {
+    my @options = ('-o', 'no_default_permissions', '--topdir', $Top, '--config-dir', "$Top/conf");
+    foreach my $delay ( map { 0.02 * $_ } 1 .. 10 ) {
+        my $original = fork() // die("Can't fork: $!\n");
+        if ( !$original ) {
+            open(STDERR, '>', '/dev/null');
+            exec($^X, $Script, @options, $Mount) or POSIX::_exit(1);
+        }
+        sleep($delay);
+        kill('INT', $original);
+        waitpid($original, 0);
+
+        # The exit status is 0 if the filesystem was mounted before the signal was received.
+        if ( $? == 0 ) {
+            sleep(0.5);
+            system('fusermount', '-u', $Mount) if ( is_mounted() );
+        }
+        ok(wait_until(sub { !programs() }) && !is_mounted(), "after $delay seconds");
+    }
 };
 
 # Only one command is available. It is imitated, because umount requires root.

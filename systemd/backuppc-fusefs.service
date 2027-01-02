@@ -23,6 +23,9 @@ Type=forking
 User=backuppc
 ExecStart=/usr/local/bin/backuppc-fusefs.pl $OPTIONS ${MOUNTPOINT}
 
+# The program ends when no other process uses the filesystem. It is killed after this time.
+TimeoutStopSec=10
+
 # Remove the unusable mount that remains if the program is killed. It cannot be listed, but still
 # appears to exist, because the kernel has cached its attributes.
 ExecStopPost=-/bin/sh -c 'ls "$MOUNTPOINT" >/dev/null 2>&1 || fusermount -uzq "$MOUNTPOINT"'

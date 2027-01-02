@@ -19,8 +19,8 @@ empty files named `LOCK`; see the section LIMITATIONS of the manual.
 
 ## Features
 
-- **File history:** `/versions` lists every distinct version of each file, including files that
-  have since been deleted.
+- **File history:** `/versions` lists all versions of each file, including files that have since
+  been deleted.
 - **Metadata history:** `/versions-metadata` lists every change of the owner, permissions, ACLs
   and other extended attributes of each file and directory.
 - **Flexible restores with `rsync`:** select exactly what to restore, preview the changes, exclude
@@ -229,6 +229,9 @@ backup, unless stated otherwise (version 0.9.5, median of three runs, new mount 
 
 New hosts and backups appear within seconds, without remounting. In `backuppcfs.pl`, they can take
 up to 22 and 11 hours, respectively.
+
+Hardlinks are preserved, except in backups created by BackupPC 3, where hardlinked files appear as
+separate files with the same contents.
 
 The comments at the top of the script describe the differences in detail.
 

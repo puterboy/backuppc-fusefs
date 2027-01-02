@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.9.7 (2027-01-01)
+
+This version contains the results of several independent reviews of the whole program.
+
+Incomplete, incorrect or outdated data while BackupPC deletes a backup:
+
+- If a backup is merged into the preceding one, directories that are merged slowly, and shares that
+  have not been added to the list yet, result in the error "Device or resource busy". Previously,
+  files and shares could be missing without an error, even after the deletion.
+- The same error results for directories of a BackupPC 3 backup that is being deleted, and of
+  incremental backups that are based on it, for directories of the first BackupPC 4 backup of a
+  host, and for parts of a full backup that are deleted with `BackupPC_backupDelete -s`.
+  Previously, they appeared to be incomplete or empty.
+- Shares and directories that are deleted from a BackupPC 4 backup with `BackupPC_backupDelete -s`
+  disappear within seconds, except for information that the kernel retains for up to 5 minutes.
+  Previously, they could be displayed until the next backup.
+- The names in a private directory are no longer listed in `/versions` for users without access to
+  it while BackupPC changes its parent directory.
+
+Damaged or missing data:
+
+- The attributes of BackupPC 3 backups that were converted with `BackupPC_migrateV3toV4` are
+  verified. Previously, damage could result in missing files or terminate the program.
+- Damaged attributes of other BackupPC 3 backups result in an I/O error if the BackupPC libraries
+  detect the damage, or if they are missing from the file. This also applies to hardlinks to files
+  in the affected directory. Previously, files were displayed with other owners and permissions.
+- Hardlinked files whose attributes are damaged or missing result in an I/O error. Previously,
+  previous contents could be displayed.
+- A backup that is based on a full backup that does not exist, or is not in the list of backups,
+  results in an I/O error. Previously, it appeared to be incomplete.
+- A host results in an I/O error if its list of backups is missing although backups exist, or if
+  the data directory is missing, for example because it is not mounted. Previously, the host
+  appeared to have no backups.
+- Damaged lists of files in the format of the test versions of BackupPC 4 are detected.
+- Symlinks with a target of more than 64 KiB result in an I/O error instead of a shortened target.
+
+Signals:
+
+- The program consists of two processes: one serves the filesystem, and the other one unmounts it
+  when the program is terminated. Previously, repeated signals could crash or block the program.
+- A program that is waiting for open files to be closed no longer removes a later mount at the same
+  mount point when it receives another signal.
+- The filesystem is also unmounted if the server process crashes, and after SIGQUIT (`Ctrl-\`).
+- Terminating the command while it is starting in the background prevents the mount.
+- The service is stopped within 10 seconds if another process uses the filesystem.
+
+Other changes:
+
+- If BackupPC replaces a backup under the same number, files have their new contents even if their
+  size and modification time are unchanged.
+- Directories of a backup in progress are also updated if the clock has been set back.
+- With `--correct-links`, the target of a symlink cannot be outside of the backup if it contains
+  the name `..`.
+- The mount options `umask`, `uid` and `gid` are ignored, because they replaced the stored
+  permissions and owners of all files.
+- On Debian, `config.pl` is read from the directory specified with `--config-dir`. Previously, only
+  the list of hosts was read from there.
+- The exit status is 2 if `allow_root` and `allow_other` are combined.
+- Control characters in messages are replaced.
+- Documented further limitations, including those of interrupted backups and of hardlinks in
+  BackupPC 3 backups.
+
 ## 0.9.6 (2026-12-31)
 
 The first two changes are based on a review and a pull request by Andreas Schnederle-Wagner:

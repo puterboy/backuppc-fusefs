@@ -1,0 +1,21 @@
+# Settings of perlcritic. The program complies with all rules of severity 4 and 5 except for the
+# following ones, which are not applied.
+severity = 4
+
+# Undef and an empty list have different meanings in the functions concerned.
+[-Subroutines::ProhibitExplicitReturnUndef]
+
+# These functions end with a loop or with an exception.
+[-Subroutines::RequireFinalReturn]
+
+# Methods of the BackupPC libraries are replaced, and directories are loaded recursively.
+[-TestingAndDebugging::ProhibitNoWarnings]
+
+# File handles remain open while a function is executed, or as long as a process runs.
+[-InputOutput::RequireBriefOpen]
+
+# The constants do not require a module that is not part of Perl.
+[-ValuesAndExpressions::ProhibitConstantPragma]
+
+# The functions concerned report an error in $!, and the setting applies to the whole process.
+[-Variables::RequireLocalizedPunctuationVars]
